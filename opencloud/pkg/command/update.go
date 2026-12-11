@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand())
 	return updateCmd
 }
 
@@ -191,6 +191,36 @@ func prepareForkCommand() *cobra.Command {
 	cmd.Flags().StringVar(&signature, "signature", "", "detached candidate signature")
 	cmd.Flags().StringVar(&binary, "binary", "", "candidate binary")
 	for _, flag := range []string{"state-dir", "public-key", "manifest", "signature", "binary"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
+}
+
+func activateForkCommand() *cobra.Command {
+	var root, key string
+	var sequence uint64
+	var offline bool
+	cmd := &cobra.Command{
+		Use:   "activate",
+		Short: "Experimental: activate a staged release in an offline managed installation",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !offline || sequence == 0 {
+				return fmt.Errorf("explicit --offline and a positive --sequence are required; stop all service processes first")
+			}
+			path, err := updatecheck.ActivateManagedRelease(root, key, sequence, version.GetString())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Activated: %s\nPrevious generation retained. No service restarted or health check performed.\n", path)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "sequence of the prepared candidate")
+	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped; experimental managed installation only")
+	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd

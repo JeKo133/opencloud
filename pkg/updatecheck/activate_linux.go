@@ -1,0 +1,232 @@
+//go:build linux
+
+package updatecheck
+
+import (
+	"crypto/ed25519"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// ActivateManagedRelease switches an offline, explicitly provisioned managed
+// installation to a verified staged release. It does not stop or start services.
+func ActivateManagedRelease(root, keyPath string, sequence uint64, currentVersion string) (string, error) {
+	if err := privateStateDir(root); err != nil {
+		return "", err
+	}
+	lock, err := lockInstallation(root)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	name, installedSequence, err := currentGeneration(root)
+	if err != nil {
+		return "", err
+	}
+	active := filepath.Join(root, name)
+	if err := privateStateDir(active); err != nil {
+		return "", err
+	}
+	exe, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return "", err
+	}
+	defer exe.Close()
+	activeBinary, err := openRegular(filepath.Join(active, "opencloud"))
+	if err != nil {
+		return "", err
+	}
+	defer activeBinary.Close()
+	actual, err := exe.Stat()
+	if err != nil {
+		return "", err
+	}
+	expected, err := activeBinary.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(actual, expected) {
+		return "", fmt.Errorf("activation must be executed by the current managed binary")
+	}
+	key, err := readBoundedFile(keyPath, maxManifestSize)
+	if err != nil {
+		return "", err
+	}
+	state, err := loadState(active, key, currentVersion, exe)
+	if err != nil {
+		return "", err
+	}
+	if state.Release.Sequence != installedSequence {
+		return "", fmt.Errorf("current generation and installed state sequence differ")
+	}
+	if sequence <= installedSequence {
+		return "", fmt.Errorf("candidate sequence must be newer than installed sequence")
+	}
+	stage := filepath.Join(active, fmt.Sprintf("staged-%d", sequence))
+	if err := privateStateDir(stage); err != nil {
+		return "", err
+	}
+	data, err := readBoundedFile(filepath.Join(stage, "manifest.json"), maxManifestSize)
+	if err != nil {
+		return "", err
+	}
+	sig, err := readBoundedFile(filepath.Join(stage, "manifest.sig"), ed25519.SignatureSize)
+	if err != nil {
+		return "", err
+	}
+	source, err := openRegular(filepath.Join(stage, "opencloud"))
+	if err != nil {
+		return "", err
+	}
+	defer source.Close()
+	return activateGeneration(root, name, sequence, state, key, data, sig, source)
+}
+
+func currentGeneration(root string) (string, uint64, error) {
+	name, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil {
+		return "", 0, err
+	}
+	raw, ok := strings.CutPrefix(name, "release-")
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if !ok || err != nil || n == 0 || name != fmt.Sprintf("release-%d", n) {
+		return "", 0, fmt.Errorf("invalid current generation target")
+	}
+	return name, n, nil
+}
+
+func lockInstallation(root string) (*os.File, error) {
+	fd, err := unix.Open(filepath.Join(root, ".update.lock"), unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), ".update.lock")
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0777 != 0600 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
+		f.Close()
+		return nil, fmt.Errorf("invalid installation lock file")
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("installation is locked: %w", err)
+	}
+	return f, nil
+}
+
+// activateGeneration is called with the exclusive installation lock held.
+// The supplied state has already been checked against the executing binary.
+func activateGeneration(root, oldName string, sequence uint64, state InstalledState, key, data, sig []byte, source io.Reader) (string, error) {
+	name, currentSequence, err := currentGeneration(root)
+	if err != nil {
+		return "", err
+	}
+	if name != oldName || currentSequence != state.Release.Sequence || state.KeySHA256 != keyDigest(key) {
+		return "", fmt.Errorf("installed state changed or trust key mismatch")
+	}
+	m, err := verifyManifest(key, data, sig, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return "", err
+	}
+	if m.Sequence != sequence {
+		return "", fmt.Errorf("candidate manifest sequence mismatch")
+	}
+	if err := AssessForkUpdate(m, state.Release.Version, state.Release.Sequence); err != nil {
+		return "", err
+	}
+	temp, err := os.MkdirTemp(root, ".activate-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(temp)
+	path := filepath.Join(temp, "opencloud")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(source, m.Size+1))
+	if copyErr == nil && n != m.Size {
+		copyErr = fmt.Errorf("candidate binary size mismatch")
+	}
+	if copyErr == nil {
+		copyErr = f.Sync()
+	}
+	closeErr := f.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	// Hash the actual copied bytes, not the original staging path.
+	copied, err := openRegular(path)
+	if err != nil {
+		return "", err
+	}
+	_, stateErr := initializeState(temp, key, m, m.Version, copied)
+	if stateErr == nil {
+		stateErr = copied.Chmod(0700)
+	}
+	if stateErr == nil {
+		stateErr = copied.Sync()
+	}
+	closeErr = copied.Close()
+	if stateErr != nil {
+		return "", stateErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := writePreparedFile(filepath.Join(temp, "manifest.json"), data); err != nil {
+		return "", err
+	}
+	if err := writePreparedFile(filepath.Join(temp, "manifest.sig"), sig); err != nil {
+		return "", err
+	}
+	if err := syncDirectory(temp); err != nil {
+		return "", err
+	}
+	newName := fmt.Sprintf("release-%d", sequence)
+	target := filepath.Join(root, newName)
+	if err := unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, target, unix.RENAME_NOREPLACE); err != nil {
+		return "", fmt.Errorf("publish new generation without overwrite: %w", err)
+	}
+	if err := syncDirectory(root); err != nil {
+		return "", fmt.Errorf("new generation published but not activated: %w", err)
+	}
+	// Keep the previous generation. One pointer switch publishes the new
+	// executable and its matching state together.
+	linkDir, err := os.MkdirTemp(root, ".switch-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(linkDir)
+	link := filepath.Join(linkDir, "current")
+	if err := os.Symlink(newName, link); err != nil {
+		return "", err
+	}
+	if err := syncDirectory(linkDir); err != nil {
+		return "", err
+	}
+	name, _, err = currentGeneration(root)
+	if err != nil || name != oldName {
+		return "", fmt.Errorf("current generation changed before activation")
+	}
+	if err := os.Rename(link, filepath.Join(root, "current")); err != nil {
+		return "", err
+	}
+	if err := syncDirectory(root); err != nil {
+		return "", fmt.Errorf("activation may have completed; inspect current before retrying: %w", err)
+	}
+	return target, nil
+}
