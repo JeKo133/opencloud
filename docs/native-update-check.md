@@ -31,3 +31,9 @@ opencloud update verify --public-key release-public.pem --manifest manifest.json
 ```
 
 This offline command verifies authenticity and binary integrity at the time of reading. It does not execute, install, or authorize a version transition. Sequence persistence, replay/downgrade prevention, key rotation, publisher tooling and local feed transport are not implemented yet. A future installer must reverify the actual bytes it installs and use a protected staging directory; a previous verification result is not sufficient. The private key must never be copied to the server or committed to Git.
+
+## Read-only update policy assessment
+
+Pass `--installed-sequence N` to `opencloud update verify` to assess a verified candidate against the running binary and an explicitly supplied trusted, positive installed release sequence. A replay or lower sequence, semantic version downgrade, identical version, prerelease, or major/minor transition fails with a nonzero exit status. Distinct builds of the same upstream version are ordered by sequence, not by their Git metadata. Patch releases are eligible for this preliminary policy only; this does not establish migration safety. Verification without the flag still only verifies authenticity and integrity.
+
+The supplied sequence is a development/test interface, not a persistent replay defense. Production installation must load protected state, bind it to the installed release, reverify the actual staged binary, lock concurrent updates, and transactionally maintain monotonic state. Initial provisioning and migration procedures are separate and not implemented. No installation is performed.

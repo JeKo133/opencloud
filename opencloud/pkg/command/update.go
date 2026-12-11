@@ -83,6 +83,7 @@ func upstreamDownloadCommand() *cobra.Command {
 
 func verifyForkCommand() *cobra.Command {
 	var key, manifest, signature, binary string
+	var installedSequence uint64
 	cmd := &cobra.Command{
 		Use:   "verify",
 		Short: "Verify a locally signed fork release without installing it",
@@ -91,6 +92,14 @@ func verifyForkCommand() *cobra.Command {
 			result, err := updatecheck.VerifyForkFiles(key, manifest, signature, binary)
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("installed-sequence") {
+				if err := updatecheck.AssessForkUpdate(result, version.GetString(), installedSequence); err != nil {
+					return fmt.Errorf("signature valid but update policy rejected release: %w", err)
+				}
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Update policy: passed (supplied sequence; no state changed)"); err != nil {
+					return err
+				}
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Signature: valid\nChannel: %s\nVersion: %s\nSequence: %d\nSource commit: %s\nSHA256: %s\nBinary verified; not installed.\n",
 				result.Channel, result.Version, result.Sequence, result.SourceCommit, result.SHA256)
@@ -101,6 +110,7 @@ func verifyForkCommand() *cobra.Command {
 	cmd.Flags().StringVar(&manifest, "manifest", "", "signed release manifest JSON")
 	cmd.Flags().StringVar(&signature, "signature", "", "raw Ed25519 manifest signature")
 	cmd.Flags().StringVar(&binary, "binary", "", "staged fork binary")
+	cmd.Flags().Uint64Var(&installedSequence, "installed-sequence", 0, "optionally assess update policy using a trusted installed sequence; does not persist state")
 	for _, flag := range []string{"public-key", "manifest", "signature", "binary"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
