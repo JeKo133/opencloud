@@ -3,9 +3,11 @@
 package updatecheck
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -212,4 +214,52 @@ func rollbackGeneration(root, oldName string, sequence uint64, state InstalledSt
 		return "", err
 	}
 	return switchGeneration(root, oldName, targetName)
+}
+
+// inspectRollbackRecord authenticates the record against the retained signed
+// manifests. It reports pointer position only, never service or data health.
+func inspectRollbackRecord(root string, current uint64, key []byte) (string, error) {
+	found, err := rollbackRecorded(root)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "none", nil
+	}
+	data, err := readBoundedFile(filepath.Join(root, rollbackRecordName), maxManifestSize)
+	if err != nil {
+		return "", err
+	}
+	var record rollbackRecord
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return "", err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return "", fmt.Errorf("unexpected trailing rollback record data")
+	}
+	if record.Schema != 1 || record.To.Sequence == 0 || record.From.Sequence <= record.To.Sequence {
+		return "", fmt.Errorf("invalid rollback record")
+	}
+	// The record is local metadata, not itself signed. Verify both releases
+	// independently rather than trusting its claims.
+	for _, expected := range []ForkManifest{record.From, record.To} {
+		dir := filepath.Join(root, fmt.Sprintf("release-%d", expected.Sequence))
+		m, err := verifyRetainedGeneration(dir, expected.Sequence, key)
+		if err != nil {
+			return "", err
+		}
+		if m != expected {
+			return "", fmt.Errorf("rollback record differs from signed release")
+		}
+	}
+	switch current {
+	case record.From.Sequence:
+		return "pointer-not-switched", nil
+	case record.To.Sequence:
+		return "pointer-restored", nil
+	default:
+		return "", fmt.Errorf("current generation conflicts with rollback record")
+	}
 }

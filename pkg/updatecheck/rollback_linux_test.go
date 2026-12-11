@@ -98,6 +98,15 @@ func TestManagedRollback(t *testing.T) {
 	if err := requireNoRollback(root); err == nil {
 		t.Fatal("missing maintenance fence")
 	}
+	if status, err := inspectRollbackRecord(root, 1, key); err != nil || status != "pointer-restored" {
+		t.Fatalf("unexpected rollback diagnosis: %s, %v", status, err)
+	}
+	if status, err := inspectRollbackRecord(root, 2, key); err != nil || status != "pointer-not-switched" {
+		t.Fatalf("unexpected pending diagnosis: %s, %v", status, err)
+	}
+	if _, err := inspectRollbackRecord(root, 3, key); err == nil {
+		t.Fatal("conflicting pointer accepted")
+	}
 	if _, err := verifyRetainedGeneration(filepath.Join(root, "release-2"), 2, key); err != nil {
 		t.Fatal("newer generation damaged:", err)
 	}
