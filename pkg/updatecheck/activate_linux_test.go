@@ -121,6 +121,51 @@ func TestManagedActivation(t *testing.T) {
 	if _, err := activateGeneration(root, "release-1", 2, state, key, data, sig, strings.NewReader(body)); err == nil {
 		t.Fatal("stale activation accepted")
 	}
+	// Reproduce the published-but-not-switched filesystem state. This is a
+	// controlled interruption fixture, not a supported rollback procedure.
+	if err := os.Remove(filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("release-1", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGenerationHistory(root, 1); err == nil {
+		t.Fatal("ordinary activation did not detect retained generation")
+	}
+	if err := os.Mkdir(filepath.Join(root, "release-3"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeGeneration(root, "release-1", 2, state, key, data, sig); err == nil {
+		t.Fatal("recovery skipped a newer retained generation")
+	}
+	if err := os.Remove(filepath.Join(root, "release-3")); err != nil {
+		t.Fatal(err)
+	}
+	newBinary := filepath.Join(root, "release-2", "opencloud")
+	if err := os.WriteFile(newBinary, []byte("bad binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeGeneration(root, "release-1", 2, state, key, data, sig); err == nil {
+		t.Fatal("tampered published binary accepted")
+	}
+	if name, _, err := currentGeneration(root); err != nil || name != "release-1" {
+		t.Fatal("failed recovery changed current")
+	}
+	if err := os.WriteFile(newBinary, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeGeneration(root, "release-1", 2, state, key, append(data, ' '), sig); err == nil {
+		t.Fatal("tampered staged manifest accepted")
+	}
+	if _, err := resumeGeneration(root, "release-1", 2, state, key, data, sig); err != nil {
+		t.Fatal(err)
+	}
+	if name, n, err := currentGeneration(root); err != nil || name != "release-2" || n != 2 {
+		t.Fatal("recovery did not switch current")
+	}
+	if _, err := resumeGeneration(root, "release-1", 2, state, key, data, sig); err == nil {
+		t.Fatal("repeated recovery accepted")
+	}
 }
 
 func TestGenerationHistory(t *testing.T) {

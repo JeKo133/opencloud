@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand())
 	return updateCmd
 }
 
@@ -220,6 +220,36 @@ func activateForkCommand() *cobra.Command {
 	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
 	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "sequence of the prepared candidate")
 	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped; experimental managed installation only")
+	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
+}
+
+func resumeForkCommand() *cobra.Command {
+	var root, key string
+	var sequence uint64
+	var offline bool
+	cmd := &cobra.Command{
+		Use:   "resume",
+		Short: "Experimental: explicitly complete a published offline release",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !offline || sequence == 0 {
+				return fmt.Errorf("explicit --offline and a positive --sequence are required; stop all service processes first")
+			}
+			path, err := updatecheck.ResumeManagedRelease(root, key, sequence, version.GetString())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Resumed activation: %s\nPrevious generation retained. No service restarted or health check performed.\n", path)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "explicit sequence of the published generation")
+	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped; experimental recovery only")
 	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}

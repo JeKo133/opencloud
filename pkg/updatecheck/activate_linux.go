@@ -3,6 +3,7 @@
 package updatecheck
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"fmt"
 	"io"
@@ -18,6 +19,17 @@ import (
 // ActivateManagedRelease switches an offline, explicitly provisioned managed
 // installation to a verified staged release. It does not stop or start services.
 func ActivateManagedRelease(root, keyPath string, sequence uint64, currentVersion string) (string, error) {
+	return transitionManagedRelease(root, keyPath, sequence, currentVersion, false)
+}
+
+// ResumeManagedRelease explicitly completes a previously published generation.
+// It requires the current binary, retained signed staging and the highest
+// retained generation. It does not infer that a crash actually occurred.
+func ResumeManagedRelease(root, keyPath string, sequence uint64, currentVersion string) (string, error) {
+	return transitionManagedRelease(root, keyPath, sequence, currentVersion, true)
+}
+
+func transitionManagedRelease(root, keyPath string, sequence uint64, currentVersion string, resume bool) (string, error) {
 	if err := privateStateDir(root); err != nil {
 		return "", err
 	}
@@ -30,7 +42,11 @@ func ActivateManagedRelease(root, keyPath string, sequence uint64, currentVersio
 	if err != nil {
 		return "", err
 	}
-	if err := checkGenerationHistory(root, installedSequence); err != nil {
+	historyLimit := installedSequence
+	if resume && sequence > installedSequence {
+		historyLimit = sequence
+	}
+	if err := checkGenerationHistory(root, historyLimit); err != nil {
 		return "", err
 	}
 	active := filepath.Join(root, name)
@@ -83,6 +99,9 @@ func ActivateManagedRelease(root, keyPath string, sequence uint64, currentVersio
 	sig, err := readBoundedFile(filepath.Join(stage, "manifest.sig"), ed25519.SignatureSize)
 	if err != nil {
 		return "", err
+	}
+	if resume {
+		return resumeGeneration(root, name, sequence, state, key, data, sig)
 	}
 	source, err := openRegular(filepath.Join(stage, "opencloud"))
 	if err != nil {
@@ -231,6 +250,10 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if err := syncDirectory(root); err != nil {
 		return "", fmt.Errorf("new generation published but not activated: %w", err)
 	}
+	return switchGeneration(root, oldName, newName)
+}
+
+func switchGeneration(root, oldName, newName string) (string, error) {
 	// Keep the previous generation. One pointer switch publishes the new
 	// executable and its matching state together.
 	linkDir, err := os.MkdirTemp(root, ".switch-*")
@@ -245,7 +268,7 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if err := syncDirectory(linkDir); err != nil {
 		return "", err
 	}
-	name, _, err = currentGeneration(root)
+	name, _, err := currentGeneration(root)
 	if err != nil || name != oldName {
 		return "", fmt.Errorf("current generation changed before activation")
 	}
@@ -258,5 +281,76 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if err := syncDirectory(root); err != nil {
 		return "", fmt.Errorf("activation may have completed; inspect current before retrying: %w", err)
 	}
-	return target, nil
+	return filepath.Join(root, newName), nil
+}
+
+// resumeGeneration is called with the same exclusive lock as activation.
+// The existing generation must match the exact retained signed staging manifest.
+func resumeGeneration(root, oldName string, sequence uint64, state InstalledState, key, data, sig []byte) (string, error) {
+	name, current, err := currentGeneration(root)
+	if err != nil {
+		return "", err
+	}
+	if name != oldName || current != state.Release.Sequence || state.KeySHA256 != keyDigest(key) {
+		return "", fmt.Errorf("installed state changed or trust key mismatch")
+	}
+	if err := checkGenerationHistory(root, sequence); err != nil {
+		return "", err
+	}
+	m, err := verifyManifest(key, data, sig, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return "", err
+	}
+	if m.Sequence != sequence {
+		return "", fmt.Errorf("candidate manifest sequence mismatch")
+	}
+	if err := AssessForkUpdate(m, state.Release.Version, state.Release.Sequence); err != nil {
+		return "", err
+	}
+	newName := fmt.Sprintf("release-%d", sequence)
+	target := filepath.Join(root, newName)
+	if err := privateStateDir(target); err != nil {
+		return "", err
+	}
+	for _, file := range []struct {
+		name string
+		want []byte
+	}{
+		{"manifest.json", data},
+		{"manifest.sig", sig},
+	} {
+		got, err := readBoundedFile(filepath.Join(target, file.name), maxManifestSize)
+		if err != nil {
+			return "", err
+		}
+		if !bytes.Equal(got, file.want) {
+			return "", fmt.Errorf("published generation differs from staged %s", file.name)
+		}
+	}
+	f, err := openRegular(filepath.Join(target, "opencloud"))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm() != 0700 {
+		return "", fmt.Errorf("published executable must have mode 0700")
+	}
+	s, err := loadState(target, key, m.Version, f)
+	if err != nil {
+		return "", err
+	}
+	if s.Release != m {
+		return "", fmt.Errorf("published state differs from signed manifest")
+	}
+	if err := syncDirectory(target); err != nil {
+		return "", err
+	}
+	if err := syncDirectory(root); err != nil {
+		return "", err
+	}
+	return switchGeneration(root, oldName, newName)
 }
