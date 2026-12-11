@@ -1,0 +1,16 @@
+{
+  "channels": {
+    "rolling": {
+      "current_version": "9.3.0",
+      "url": "https://github.com/opencloud-eu/opencloud/releases/tag/v9.3.0",
+      "critical": ["6.2.0", "7.0.0", "7.1.0", "7.2.0", "7.2.1", "7.2.2", "7.2.3", "7.2.4", "7.3.0", "7.4.0", "7.5.0", "8.0.0", "8.0.1", "8.1.0", "9.0.0", "9.1.0", "9.2.0"],
+      "critical_range": "<=9.2.0"
+    },
+    "stable": {
+      "current_version": "9.1.2",
+      "url": "https://github.com/opencloud-eu/opencloud/releases/tag/v9.1.2",
+      "critical": ["7.2.0", "7.2.1", "7.2.2", "7.2.3", "7.2.4", "7.2.5", "7.2.6", "9.1.1"],
+      "critical_range": "<=7.2.6 || 9.1.1"
+    }
+  }
+}
