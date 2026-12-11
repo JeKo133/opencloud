@@ -3,6 +3,7 @@
 package updatecheck
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"fmt"
 	"io"
@@ -157,6 +158,18 @@ func repairGeneration(root, oldName string, sequence uint64, state InstalledStat
 		}
 		if existing != m {
 			return "", fmt.Errorf("published repair differs from signed staging")
+		}
+		for _, file := range []struct {
+			name string
+			want []byte
+		}{{"manifest.json", data}, {"manifest.sig", sig}} {
+			got, err := readBoundedFile(filepath.Join(root, targetName, file.name), maxManifestSize)
+			if err != nil {
+				return "", err
+			}
+			if !bytes.Equal(got, file.want) {
+				return "", fmt.Errorf("published repair differs from staged %s", file.name)
+			}
 		}
 		if err := syncDirectory(root); err != nil {
 			return "", err

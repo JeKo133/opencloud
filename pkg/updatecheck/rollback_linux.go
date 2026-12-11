@@ -306,7 +306,36 @@ func inspectRollbackRecord(root string, current uint64, key []byte) (string, err
 	case record.From.Sequence:
 		return "pointer-not-switched", nil
 	case record.To.Sequence:
-		return "pointer-restored", nil
+		generations, err := generationSequences(root)
+		if err != nil {
+			return "", err
+		}
+		n := len(generations)
+		if n < 2 {
+			return "", fmt.Errorf("missing rollback history")
+		}
+		if generations[n-1] == record.From.Sequence && generations[n-2] == record.To.Sequence {
+			return "pointer-restored", nil
+		}
+		if n < 3 || generations[n-2] != record.From.Sequence || generations[n-3] != record.To.Sequence || generations[n-1] <= record.From.Sequence {
+			return "", fmt.Errorf("unexpected retained repair history")
+		}
+		sequence := generations[n-1]
+		m, err := verifyRetainedGeneration(filepath.Join(root, fmt.Sprintf("release-%d", sequence)), sequence, key)
+		if err != nil {
+			return "", err
+		}
+		if err := assessRepair(m, record); err != nil {
+			return "", err
+		}
+		floor, err := readHighWater(root, key)
+		if err != nil {
+			return "", err
+		}
+		if floor == nil || (floor.Release != record.From && floor.Release != m) {
+			return "", fmt.Errorf("published repair differs from high-water record")
+		}
+		return "repair-published", nil
 	default:
 		if current <= record.From.Sequence {
 			return "", fmt.Errorf("current generation conflicts with rollback record")

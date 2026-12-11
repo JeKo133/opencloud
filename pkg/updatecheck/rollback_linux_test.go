@@ -208,6 +208,13 @@ func TestManagedRollback(t *testing.T) {
 	if _, err := switchGeneration(root, "release-3", "release-1"); err != nil {
 		t.Fatal(err)
 	}
+	if status, err := inspectRollbackRecord(root, 1, key); err != nil || status != "repair-published" {
+		t.Fatalf("unexpected published repair status: %s, %v", status, err)
+	}
+	alternate := append(append([]byte(nil), data...), '\n')
+	if _, err := repairGeneration(root, "release-1", 3, restored, key, alternate, ed25519.Sign(priv, alternate), strings.NewReader(body)); err == nil {
+		t.Fatal("repair accepted differently encoded manifest")
+	}
 	substitute := m
 	substitute.SourceCommit = "1234567890abcdef1234567890abcdef12345678"
 	substitute.Version = "9.3.0+12345678"
