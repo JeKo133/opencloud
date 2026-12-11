@@ -211,15 +211,27 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if err := AssessForkUpdate(m, state.Release.Version, state.Release.Sequence); err != nil {
 		return "", err
 	}
+	if err := publishGeneration(root, key, m, data, sig, source); err != nil {
+		return "", err
+	}
+	if err := advanceHighWater(root, key, m); err != nil {
+		return "", fmt.Errorf("generation published but high-water persistence failed: %w", err)
+	}
+	return switchGeneration(root, oldName, fmt.Sprintf("release-%d", sequence))
+}
+
+// publishGeneration requires the installation lock and a verified manifest.
+// It verifies the copied executable and publishes without overwriting history.
+func publishGeneration(root string, key []byte, m ForkManifest, data, sig []byte, source io.Reader) error {
 	temp, err := os.MkdirTemp(root, ".activate-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.RemoveAll(temp)
 	path := filepath.Join(temp, "opencloud")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", err
+		return err
 	}
 	n, copyErr := io.Copy(f, io.LimitReader(source, m.Size+1))
 	if copyErr == nil && n != m.Size {
@@ -230,15 +242,15 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	}
 	closeErr := f.Close()
 	if copyErr != nil {
-		return "", copyErr
+		return copyErr
 	}
 	if closeErr != nil {
-		return "", closeErr
+		return closeErr
 	}
 	// Hash the actual copied bytes, not the original staging path.
 	copied, err := openRegular(path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, stateErr := initializeState(temp, key, m, m.Version, copied)
 	if stateErr == nil {
@@ -249,32 +261,29 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	}
 	closeErr = copied.Close()
 	if stateErr != nil {
-		return "", stateErr
+		return stateErr
 	}
 	if closeErr != nil {
-		return "", closeErr
+		return closeErr
 	}
 	if err := writePreparedFile(filepath.Join(temp, "manifest.json"), data); err != nil {
-		return "", err
+		return err
 	}
 	if err := writePreparedFile(filepath.Join(temp, "manifest.sig"), sig); err != nil {
-		return "", err
+		return err
 	}
 	if err := syncDirectory(temp); err != nil {
-		return "", err
+		return err
 	}
-	newName := fmt.Sprintf("release-%d", sequence)
+	newName := fmt.Sprintf("release-%d", m.Sequence)
 	target := filepath.Join(root, newName)
 	if err := unix.Renameat2(unix.AT_FDCWD, temp, unix.AT_FDCWD, target, unix.RENAME_NOREPLACE); err != nil {
-		return "", fmt.Errorf("publish new generation without overwrite: %w", err)
+		return fmt.Errorf("publish new generation without overwrite: %w", err)
 	}
 	if err := syncDirectory(root); err != nil {
-		return "", fmt.Errorf("new generation published but not activated: %w", err)
+		return fmt.Errorf("new generation published but not activated: %w", err)
 	}
-	if err := advanceHighWater(root, key, m); err != nil {
-		return "", fmt.Errorf("generation published but high-water persistence failed: %w", err)
-	}
-	return switchGeneration(root, oldName, newName)
+	return nil
 }
 
 func switchGeneration(root, oldName, newName string) (string, error) {

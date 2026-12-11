@@ -163,4 +163,72 @@ func TestManagedRollback(t *testing.T) {
 	if err != nil || floor == nil || floor.Release != state.Release {
 		t.Fatalf("rollback lowered or lost high-water record: %+v, %v", floor, err)
 	}
+	// Exercise forward repair from the completed rollback.
+	record, err := readVerifiedRollbackRecord(root, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := InstalledState{Schema: 1, Release: record.To, KeySHA256: keyDigest(key)}
+	m := record.From
+	m.Sequence = 3
+	m.SourceCommit = "abcdef0123456789abcdef0123456789abcdef01"
+	m.Version = "9.3.0+abcdef01"
+	body := "repaired binary"
+	m.Size = int64(len(body))
+	m.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, data)
+	replay, err := json.Marshal(record.From)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repairGeneration(root, "release-1", 2, restored, key, replay, ed25519.Sign(priv, replay), strings.NewReader("binary-2")); err == nil {
+		t.Fatal("repair replay accepted")
+	}
+	if _, err := repairGeneration(root, "release-1", 3, restored, key, data, sig, strings.NewReader("bad binary")); err == nil {
+		t.Fatal("corrupt repair accepted")
+	}
+	if _, err := os.Stat(filepath.Join(root, "release-3")); !os.IsNotExist(err) {
+		t.Fatal("invalid repair published")
+	}
+	if _, err := repairGeneration(root, "release-1", 3, restored, key, data, sig, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := inspectRollbackRecord(root, 3, key); err != nil || status != "repair-activated" {
+		t.Fatalf("unexpected repair status: %s, %v", status, err)
+	}
+	floor, err = readHighWater(root, key)
+	if err != nil || floor == nil || floor.Release != m {
+		t.Fatalf("repair high-water mismatch: %+v, %v", floor, err)
+	}
+	// Reproduce publication and high-water advance before pointer switch.
+	if _, err := switchGeneration(root, "release-3", "release-1"); err != nil {
+		t.Fatal(err)
+	}
+	substitute := m
+	substitute.SourceCommit = "1234567890abcdef1234567890abcdef12345678"
+	substitute.Version = "9.3.0+12345678"
+	changed, err := json.Marshal(substitute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repairGeneration(root, "release-1", 3, restored, key, changed, ed25519.Sign(priv, changed), strings.NewReader(body)); err == nil {
+		t.Fatal("repair manifest substitution accepted")
+	}
+	if _, err := repairGeneration(root, "release-1", 3, restored, key, data, sig, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if name, _, err := currentGeneration(root); err != nil || name != "release-3" {
+		t.Fatal("repair did not activate corrected generation")
+	}
+	after, err = os.ReadFile(recordPath)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("repair changed rollback fence")
+	}
+	if err := requireNoRollback(root); err == nil {
+		t.Fatal("repair cleared maintenance fence")
+	}
 }

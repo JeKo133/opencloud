@@ -308,7 +308,27 @@ func inspectRollbackRecord(root string, current uint64, key []byte) (string, err
 	case record.To.Sequence:
 		return "pointer-restored", nil
 	default:
-		return "", fmt.Errorf("current generation conflicts with rollback record")
+		if current <= record.From.Sequence {
+			return "", fmt.Errorf("current generation conflicts with rollback record")
+		}
+		m, err := verifyRetainedGeneration(filepath.Join(root, fmt.Sprintf("release-%d", current)), current, key)
+		if err != nil {
+			return "", err
+		}
+		if err := assessRepair(m, record); err != nil {
+			return "", err
+		}
+		floor, err := readHighWater(root, key)
+		if err != nil {
+			return "", err
+		}
+		if floor == nil || floor.Release != m {
+			return "", fmt.Errorf("active repair differs from high-water record")
+		}
+		if err := checkGenerationHistory(root, current); err != nil {
+			return "", err
+		}
+		return "repair-activated", nil
 	}
 }
 
