@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand(), rollbackForkCommand())
 	return updateCmd
 }
 
@@ -276,5 +276,36 @@ func inspectForkCommand() *cobra.Command {
 	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
 	_ = cmd.MarkFlagRequired("installation-dir")
 	_ = cmd.MarkFlagRequired("public-key")
+	return cmd
+}
+
+func rollbackForkCommand() *cobra.Command {
+	var root, key string
+	var sequence uint64
+	var offline, compatible bool
+	cmd := &cobra.Command{
+		Use:   "rollback",
+		Short: "Experimental: restore the previous signed generation in an offline installation",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !offline || !compatible || sequence == 0 {
+				return fmt.Errorf("explicit --offline, --data-compatible and a positive --sequence are required")
+			}
+			path, err := updatecheck.RollbackManagedRelease(root, key, sequence, version.GetString())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Rolled back: %s\nNewer generation retained; maintenance blocked pending recovery. No data restored or service restarted.\n", path)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "immediately preceding retained release sequence")
+	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped")
+	cmd.Flags().BoolVar(&compatible, "data-compatible", false, "confirm that configuration and data are compatible or restored from backup")
+	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
 	return cmd
 }

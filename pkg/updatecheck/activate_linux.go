@@ -39,6 +39,9 @@ func transitionManagedRelease(root, keyPath string, sequence uint64, currentVers
 		return "", err
 	}
 	defer lock.Close()
+	if err := requireNoRollback(root); err != nil {
+		return "", err
+	}
 	name, installedSequence, err := currentGeneration(root)
 	if err != nil {
 		return "", err

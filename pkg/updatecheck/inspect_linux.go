@@ -72,7 +72,12 @@ func inspectManagedInstallation(root string, key []byte, currentVersion string, 
 	if err != nil || after != name {
 		return ManagedStatus{}, fmt.Errorf("current generation changed during inspection")
 	}
+	recorded, err := rollbackRecorded(root)
+	if err != nil {
+		return ManagedStatus{}, err
+	}
 	return ManagedStatus{
+		RollbackRecorded: recorded,
 		Current: name, Installed: state, RetainedSequences: generations,
 		HighestRetained: highest, RecoveryRequired: highest > seq,
 	}, nil
