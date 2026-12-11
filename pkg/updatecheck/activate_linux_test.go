@@ -122,3 +122,24 @@ func TestManagedActivation(t *testing.T) {
 		t.Fatal("stale activation accepted")
 	}
 }
+
+func TestGenerationHistory(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"release-1", "release-2"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkGenerationHistory(root, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGenerationHistory(root, 1); err == nil {
+		t.Fatal("newer retained generation ignored")
+	}
+	if err := os.Mkdir(filepath.Join(root, "release-03"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGenerationHistory(root, 3); err == nil {
+		t.Fatal("noncanonical generation accepted")
+	}
+}

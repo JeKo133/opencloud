@@ -30,6 +30,9 @@ func ActivateManagedRelease(root, keyPath string, sequence uint64, currentVersio
 	if err != nil {
 		return "", err
 	}
+	if err := checkGenerationHistory(root, installedSequence); err != nil {
+		return "", err
+	}
 	active := filepath.Join(root, name)
 	if err := privateStateDir(active); err != nil {
 		return "", err
@@ -100,6 +103,30 @@ func currentGeneration(root string) (string, uint64, error) {
 		return "", 0, fmt.Errorf("invalid current generation target")
 	}
 	return name, n, nil
+}
+
+// checkGenerationHistory fails closed if a newer generation is already
+// present. An interrupted publication or manual pointer rollback requires
+// explicit recovery, not another activation. This relies on retained history.
+func checkGenerationHistory(root string, current uint64) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		raw, ok := strings.CutPrefix(entry.Name(), "release-")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || n == 0 || entry.Name() != fmt.Sprintf("release-%d", n) || !entry.IsDir() {
+			return fmt.Errorf("invalid managed generation entry: %s", entry.Name())
+		}
+		if n > current {
+			return fmt.Errorf("newer generation %d already exists; inspect installation and recover before activation", n)
+		}
+	}
+	return nil
 }
 
 func lockInstallation(root string) (*os.File, error) {
@@ -224,6 +251,9 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	}
 	if err := os.Rename(link, filepath.Join(root, "current")); err != nil {
 		return "", err
+	}
+	if err := syncDirectory(linkDir); err != nil {
+		return "", fmt.Errorf("activation may have completed; source directory sync failed: %w", err)
 	}
 	if err := syncDirectory(root); err != nil {
 		return "", fmt.Errorf("activation may have completed; inspect current before retrying: %w", err)
