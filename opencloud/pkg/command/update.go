@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand())
 	return updateCmd
 }
 
@@ -82,7 +82,7 @@ func upstreamDownloadCommand() *cobra.Command {
 }
 
 func verifyForkCommand() *cobra.Command {
-	var key, manifest, signature, binary string
+	var key, manifest, signature, binary, stateDir string
 	var installedSequence uint64
 	cmd := &cobra.Command{
 		Use:   "verify",
@@ -92,6 +92,18 @@ func verifyForkCommand() *cobra.Command {
 			result, err := updatecheck.VerifyForkFiles(key, manifest, signature, binary)
 			if err != nil {
 				return err
+			}
+			if stateDir != "" {
+				state, err := updatecheck.LoadInstalledState(stateDir, key, version.GetString())
+				if err != nil {
+					return err
+				}
+				if err := updatecheck.AssessForkUpdate(result, state.Release.Version, state.Release.Sequence); err != nil {
+					return fmt.Errorf("signature valid but update policy rejected release: %w", err)
+				}
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Update policy: passed (verified installed state; no state changed)"); err != nil {
+					return err
+				}
 			}
 			if cmd.Flags().Changed("installed-sequence") {
 				if err := updatecheck.AssessForkUpdate(result, version.GetString(), installedSequence); err != nil {
@@ -110,9 +122,50 @@ func verifyForkCommand() *cobra.Command {
 	cmd.Flags().StringVar(&manifest, "manifest", "", "signed release manifest JSON")
 	cmd.Flags().StringVar(&signature, "signature", "", "raw Ed25519 manifest signature")
 	cmd.Flags().StringVar(&binary, "binary", "", "staged fork binary")
+	cmd.Flags().StringVar(&stateDir, "state-dir", "", "assess update policy against protected installed state")
 	cmd.Flags().Uint64Var(&installedSequence, "installed-sequence", 0, "optionally assess update policy using a trusted installed sequence; does not persist state")
+	cmd.MarkFlagsMutuallyExclusive("state-dir", "installed-sequence")
 	for _, flag := range []string{"public-key", "manifest", "signature", "binary"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd
+}
+
+func installedStateCommand() *cobra.Command {
+	parent := &cobra.Command{Use: "state", Short: "Provision or inspect local installed release state"}
+	var dir, key, manifest, signature string
+	initCmd := &cobra.Command{
+		Use:   "init",
+		Short: "Initialize state for the currently running signed binary (once)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := updatecheck.InitInstalledState(dir, key, manifest, signature, version.GetString())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(s)
+		},
+	}
+	initCmd.Flags().StringVar(&manifest, "manifest", "", "signed manifest of the currently running binary")
+	initCmd.Flags().StringVar(&signature, "signature", "", "detached manifest signature")
+	_ = initCmd.MarkFlagRequired("manifest")
+	_ = initCmd.MarkFlagRequired("signature")
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Verify and print installed release state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := updatecheck.LoadInstalledState(dir, key, version.GetString())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(s)
+		},
+	}
+	parent.PersistentFlags().StringVar(&dir, "state-dir", "", "existing protected absolute directory (0700)")
+	parent.PersistentFlags().StringVar(&key, "public-key", "", "independently trusted public key")
+	_ = parent.MarkPersistentFlagRequired("state-dir")
+	_ = parent.MarkPersistentFlagRequired("public-key")
+	parent.AddCommand(initCmd, statusCmd)
+	return parent
 }
