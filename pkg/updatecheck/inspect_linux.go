@@ -76,11 +76,23 @@ func inspectManagedInstallation(root string, key []byte, currentVersion string, 
 	if err != nil {
 		return ManagedStatus{}, err
 	}
+	floor, err := readHighWater(root, key)
+	if err != nil {
+		return ManagedStatus{}, err
+	}
+	var highWater uint64
+	if floor != nil {
+		highWater = floor.Release.Sequence
+		if highWater == seq && floor.Release != state.Release {
+			return ManagedStatus{}, fmt.Errorf("active release differs from high-water record")
+		}
+	}
 	recorded := rollback != "none"
+	blocked := recorded || highest > seq || highWater > seq
 	return ManagedStatus{
 		RollbackRecorded: recorded, RollbackStatus: rollback,
-		MaintenanceBlocked: recorded || highest > seq,
+		MaintenanceBlocked: blocked, HighWaterSequence: highWater,
 		Current: name, Installed: state, RetainedSequences: generations,
-		HighestRetained: highest, RecoveryRequired: recorded || highest > seq,
+		HighestRetained: highest, RecoveryRequired: blocked,
 	}, nil
 }

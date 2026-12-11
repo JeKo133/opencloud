@@ -198,6 +198,9 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if name != oldName || currentSequence != state.Release.Sequence || state.KeySHA256 != keyDigest(key) {
 		return "", fmt.Errorf("installed state changed or trust key mismatch")
 	}
+	if err := checkHighWater(root, key, state.Release, sequence, false); err != nil {
+		return "", err
+	}
 	m, err := verifyManifest(key, data, sig, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return "", err
@@ -268,6 +271,9 @@ func activateGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if err := syncDirectory(root); err != nil {
 		return "", fmt.Errorf("new generation published but not activated: %w", err)
 	}
+	if err := advanceHighWater(root, key, m); err != nil {
+		return "", fmt.Errorf("generation published but high-water persistence failed: %w", err)
+	}
 	return switchGeneration(root, oldName, newName)
 }
 
@@ -313,6 +319,9 @@ func resumeGeneration(root, oldName string, sequence uint64, state InstalledStat
 		return "", fmt.Errorf("installed state changed or trust key mismatch")
 	}
 	if err := checkGenerationHistory(root, sequence); err != nil {
+		return "", err
+	}
+	if err := checkHighWater(root, key, state.Release, sequence, true); err != nil {
 		return "", err
 	}
 	m, err := verifyManifest(key, data, sig, runtime.GOOS, runtime.GOARCH)
@@ -369,6 +378,9 @@ func resumeGeneration(root, oldName string, sequence uint64, state InstalledStat
 	}
 	if err := syncDirectory(root); err != nil {
 		return "", err
+	}
+	if err := advanceHighWater(root, key, m); err != nil {
+		return "", fmt.Errorf("generation published but high-water persistence failed: %w", err)
 	}
 	return switchGeneration(root, oldName, newName)
 }

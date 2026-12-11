@@ -166,6 +166,41 @@ func TestManagedActivation(t *testing.T) {
 	if _, err := resumeGeneration(root, "release-1", 2, state, key, data, sig); err == nil {
 		t.Fatal("repeated recovery accepted")
 	}
+	floor, err := readHighWater(root, key)
+	if err != nil || floor == nil || floor.Release != m {
+		t.Fatalf("incorrect high-water record: %+v, %v", floor, err)
+	}
+	if err := os.Remove(filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("release-1", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	// Hide the retained generation in this disposable fixture. The separate
+	// high-water record must still prevent normal activation.
+	if err := os.Rename(path, filepath.Join(root, ".fixture-release-2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateGeneration(root, "release-1", 2, state, key, data, sig, strings.NewReader(body)); err == nil || !strings.Contains(err.Error(), "high-water sequence") {
+		t.Fatalf("normal activation bypassed high-water protection: %v", err)
+	}
+	if err := advanceHighWater(root, key, state.Release); err == nil {
+		t.Fatal("high-water decrease accepted")
+	}
+	altered := m
+	altered.SHA256 = strings.Repeat("a", 64)
+	if err := advanceHighWater(root, key, altered); err == nil {
+		t.Fatal("same-sequence manifest substitution accepted")
+	}
+	if _, err := readHighWater(root, []byte("wrong key")); err == nil {
+		t.Fatal("wrong high-water key accepted")
+	}
+	if err := os.Chmod(filepath.Join(root, highWaterName), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readHighWater(root, key); err == nil {
+		t.Fatal("unprotected high-water record accepted")
+	}
 }
 
 func TestGenerationHistory(t *testing.T) {

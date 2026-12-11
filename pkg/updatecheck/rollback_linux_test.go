@@ -159,4 +159,8 @@ func TestManagedRollback(t *testing.T) {
 	if err := requireNoRollback(root); err == nil {
 		t.Fatal("rollback recovery cleared maintenance fence")
 	}
+	floor, err := readHighWater(root, key)
+	if err != nil || floor == nil || floor.Release != state.Release {
+		t.Fatalf("rollback lowered or lost high-water record: %+v, %v", floor, err)
+	}
 }

@@ -204,6 +204,9 @@ func rollbackGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if oldVersion.Major() != newVersion.Major() || oldVersion.Minor() != newVersion.Minor() || oldVersion.GreaterThan(newVersion) {
 		return "", fmt.Errorf("rollback across major/minor versions or to a higher version is not supported")
 	}
+	if err := advanceHighWater(root, key, from); err != nil {
+		return "", err
+	}
 	// The fence remains even if pointer switching fails. Fail closed rather
 	// than infer whether service data was changed or rollback completed.
 	record, err := json.MarshalIndent(rollbackRecord{Schema: 1, From: from, To: to}, "", "  ")
@@ -343,6 +346,9 @@ func resumeRollbackGeneration(root, oldName string, sequence uint64, state Insta
 		return "", fmt.Errorf("recorded rollback violates release policy: %w", err)
 	}
 	if err := syncDirectory(root); err != nil {
+		return "", err
+	}
+	if err := advanceHighWater(root, key, record.From); err != nil {
 		return "", err
 	}
 	return switchGeneration(root, oldName, fmt.Sprintf("release-%d", sequence))

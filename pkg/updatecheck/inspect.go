@@ -6,6 +6,7 @@ type ManagedStatus struct {
 	Current            string         `json:"current"`
 	Installed          InstalledState `json:"installed"`
 	RetainedSequences  []uint64       `json:"retained_sequences"`
+	HighWaterSequence  uint64         `json:"high_water_sequence"`
 	HighestRetained    uint64         `json:"highest_retained_sequence"`
 	RecoveryRequired   bool           `json:"recovery_required"`
 	RollbackRecorded   bool           `json:"rollback_recorded"`
