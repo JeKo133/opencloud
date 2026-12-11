@@ -12,11 +12,11 @@ import (
 	"github.com/opencloud-eu/opencloud/pkg/version"
 )
 
-// UpdateCommand provides read-only upstream release information.
+// UpdateCommand provides upstream release inspection and staging.
 func UpdateCommand(_ *config.Config) *cobra.Command {
 	updateCmd := &cobra.Command{
 		Use:     "update",
-		Short:   "Inspect available upstream OpenCloud updates",
+		Short:   "Inspect and stage upstream OpenCloud updates",
 		GroupID: CommandGroupServer,
 	}
 	var channel string
@@ -41,10 +41,42 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd)
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand())
 	return updateCmd
 }
 
 func init() {
 	register.AddCommand(UpdateCommand)
+}
+
+func upstreamDownloadCommand() *cobra.Command {
+	var channel, requested, output string
+	var upstream bool
+	cmd := &cobra.Command{
+		Use:   "download",
+		Short: "Stage a verified upstream binary without installing it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !upstream {
+				return fmt.Errorf("explicit --upstream acknowledgement required; upstream binaries do not contain fork changes")
+			}
+			if output == "" {
+				return fmt.Errorf("an existing output directory is required")
+			}
+			result, err := updatecheck.DownloadUpstream(cmd.Context(), version.GetString(), channel, requested, output)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Staged: %s\nSHA256: %s\nSize: %d bytes\nNot installed or made executable.\n", result.Path, result.SHA256, result.Size)
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&upstream, "upstream", false, "acknowledge that this is an upstream binary, not a fork build")
+	cmd.Flags().StringVar(&channel, "channel", "", "upstream channel (rolling or stable)")
+	cmd.Flags().StringVar(&requested, "version", "", "exact advertised release version")
+	cmd.Flags().StringVar(&output, "output-dir", "", "existing trusted directory for the staged binary")
+	for _, flag := range []string{"channel", "version", "output-dir"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
 }
