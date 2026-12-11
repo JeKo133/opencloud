@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand())
 	return updateCmd
 }
 
@@ -76,6 +76,32 @@ func upstreamDownloadCommand() *cobra.Command {
 	cmd.Flags().StringVar(&requested, "version", "", "exact advertised release version")
 	cmd.Flags().StringVar(&output, "output-dir", "", "existing trusted directory for the staged binary")
 	for _, flag := range []string{"channel", "version", "output-dir"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
+}
+
+func verifyForkCommand() *cobra.Command {
+	var key, manifest, signature, binary string
+	cmd := &cobra.Command{
+		Use:   "verify",
+		Short: "Verify a locally signed fork release without installing it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result, err := updatecheck.VerifyForkFiles(key, manifest, signature, binary)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Signature: valid\nChannel: %s\nVersion: %s\nSequence: %d\nSource commit: %s\nSHA256: %s\nBinary verified; not installed.\n",
+				result.Channel, result.Version, result.Sequence, result.SourceCommit, result.SHA256)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&key, "public-key", "", "separately trusted Ed25519 PEM public key")
+	cmd.Flags().StringVar(&manifest, "manifest", "", "signed release manifest JSON")
+	cmd.Flags().StringVar(&signature, "signature", "", "raw Ed25519 manifest signature")
+	cmd.Flags().StringVar(&binary, "binary", "", "staged fork binary")
+	for _, flag := range []string{"public-key", "manifest", "signature", "binary"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd

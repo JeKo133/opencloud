@@ -21,3 +21,13 @@ opencloud update download --upstream --channel rolling --version 9.3.0 --output-
 ```
 
 The version must match the currently advertised release and cannot be older than the running binary. Equal versions are intentionally allowed for integration testing. Linux amd64 and arm64 are supported initially. The GitHub release must not be a draft or prerelease. The exact platform asset, uploaded state, expected URL, size and GitHub-provided SHA256 digest are validated. HTTPS redirects are restricted to the known GitHub release hosts. A temporary file is checked before being published via a non-overwriting hard link. No executable permissions are granted and the download is never executed. Use an existing trusted local output directory supporting hard links. Failed transfers remove their temporary files during normal error handling; abrupt process termination may leave an incomplete hidden file. The digest is obtained through HTTPS from GitHub release metadata, not an independently verified publisher signature. This mechanism stages upstream binaries only; automatic installation remains unimplemented.
+
+## Local fork signature verification
+
+The local channel uses a separate trust root: an Ed25519 public key provisioned by the administrator, not supplied by the release feed. A detached raw 64-byte Ed25519 signature covers the exact JSON manifest bytes. Schema 1 fields are schema, channel (local), version (canonical SemVer), sequence (positive monotonically assigned release number), source_commit (40 lowercase hex digits), os, arch, size and sha256 (64 lowercase hex digits). Linux amd64 and arm64 are supported.
+
+```sh
+opencloud update verify --public-key release-public.pem --manifest manifest.json --signature manifest.sig --binary opencloud
+```
+
+This offline command verifies authenticity and binary integrity at the time of reading. It does not execute, install, or authorize a version transition. Sequence persistence, replay/downgrade prevention, key rotation, publisher tooling and local feed transport are not implemented yet. A future installer must reverify the actual bytes it installs and use a protected staging directory; a previous verification result is not sufficient. The private key must never be copied to the server or committed to Git.
