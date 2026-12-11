@@ -37,6 +37,10 @@ func TestInstalledState(t *testing.T) {
 	if _, err := initializeState(dir, key, m, m.Version, strings.NewReader(binary)); err == nil {
 		t.Fatal("state overwritten")
 	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != stateName {
+		t.Fatalf("unexpected state directory contents: %v, %v", entries, err)
+	}
 	for _, tt := range []struct {
 		name    string
 		key     []byte

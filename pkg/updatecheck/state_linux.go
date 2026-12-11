@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const stateName = "installed.json"
@@ -128,7 +130,8 @@ func initializeState(dir string, key []byte, m ForkManifest, currentVersion stri
 	if err := f.Close(); err != nil {
 		return InstalledState{}, err
 	}
-	if err := os.Link(f.Name(), filepath.Join(dir, stateName)); err != nil {
+	// Publish with a single link, even if the process stops immediately after rename.
+	if err := unix.Renameat2(unix.AT_FDCWD, f.Name(), unix.AT_FDCWD, filepath.Join(dir, stateName), unix.RENAME_NOREPLACE); err != nil {
 		return InstalledState{}, fmt.Errorf("initialize state without overwrite: %w", err)
 	}
 	d, err := os.Open(dir)
