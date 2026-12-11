@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand())
 	return updateCmd
 }
 
@@ -168,4 +168,30 @@ func installedStateCommand() *cobra.Command {
 	_ = parent.MarkPersistentFlagRequired("public-key")
 	parent.AddCommand(initCmd, statusCmd)
 	return parent
+}
+
+func prepareForkCommand() *cobra.Command {
+	var dir, key, manifest, signature, binary string
+	cmd := &cobra.Command{
+		Use:   "prepare",
+		Short: "Prepare a signed local release in protected staging without installing it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			path, err := updatecheck.PrepareForkRelease(dir, key, manifest, signature, binary, version.GetString())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Prepared: %s\nInstalled binary and state unchanged.\n", path)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&dir, "state-dir", "", "existing protected installed-state directory")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().StringVar(&manifest, "manifest", "", "signed candidate manifest")
+	cmd.Flags().StringVar(&signature, "signature", "", "detached candidate signature")
+	cmd.Flags().StringVar(&binary, "binary", "", "candidate binary")
+	for _, flag := range []string{"state-dir", "public-key", "manifest", "signature", "binary"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
 }
