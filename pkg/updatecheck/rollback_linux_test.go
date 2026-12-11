@@ -238,4 +238,41 @@ func TestManagedRollback(t *testing.T) {
 	if err := requireNoRollback(root); err == nil {
 		t.Fatal("repair cleared maintenance fence")
 	}
+	repaired := InstalledState{Schema: 1, Release: m, KeySHA256: keyDigest(key)}
+	if _, err := finalizeRepair(root, 2, repaired, key); err == nil {
+		t.Fatal("wrong finalization sequence accepted")
+	}
+	archive := rejectedRecordPath(root, 2)
+	if err := os.WriteFile(archive, []byte("existing archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finalizeRepair(root, 3, repaired, key); err == nil {
+		t.Fatal("existing rejection archive overwritten")
+	}
+	if err := requireNoRollback(root); err == nil {
+		t.Fatal("failed finalization released fence")
+	}
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finalizeRepair(root, 3, repaired, key); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := os.ReadFile(archive)
+	if err != nil || string(archived) != string(before) {
+		t.Fatal("original rollback record not preserved")
+	}
+	if err := requireNoRollback(root); err != nil {
+		t.Fatal("finalization did not release fence:", err)
+	}
+	if _, err := rollbackGeneration(root, "release-3", 2, repaired, key); err == nil || !strings.Contains(err.Error(), "was rejected") {
+		t.Fatalf("rejected generation accepted as rollback target: %v", err)
+	}
+	if _, err := finalizeRepair(root, 3, repaired, key); err == nil {
+		t.Fatal("repeated finalization accepted")
+	}
+	floor, err = readHighWater(root, key)
+	if err != nil || floor == nil || floor.Release != m {
+		t.Fatal("finalization changed high-water mark")
+	}
 }

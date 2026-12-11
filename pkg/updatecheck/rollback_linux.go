@@ -188,6 +188,9 @@ func rollbackGeneration(root, oldName string, sequence uint64, state InstalledSt
 	if from != state.Release {
 		return "", fmt.Errorf("active manifest differs from installed state")
 	}
+	if err := requireNotRejected(root, sequence); err != nil {
+		return "", err
+	}
 	targetName := fmt.Sprintf("release-%d", sequence)
 	to, err := verifyRetainedGeneration(filepath.Join(root, targetName), sequence, key)
 	if err != nil {
@@ -373,6 +376,9 @@ func resumeRollbackGeneration(root, oldName string, sequence uint64, state Insta
 	}
 	record, err := readVerifiedRollbackRecord(root, key)
 	if err != nil {
+		return "", err
+	}
+	if err := requireNotRejected(root, sequence); err != nil {
 		return "", err
 	}
 	if record.To.Sequence != sequence {

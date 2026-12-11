@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand(), rollbackForkCommand(), resumeRollbackCommand(), repairForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand(), rollbackForkCommand(), resumeRollbackCommand(), repairForkCommand(), finalizeRepairCommand())
 	return updateCmd
 }
 
@@ -366,6 +366,37 @@ func repairForkCommand() *cobra.Command {
 	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "sequence of the newer prepared signed repair")
 	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped")
 	cmd.Flags().BoolVar(&compatible, "data-compatible", false, "confirm that configuration and data are compatible or restored from backup")
+	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
+}
+
+func finalizeRepairCommand() *cobra.Command {
+	var root, key string
+	var sequence uint64
+	var offline, validated bool
+	cmd := &cobra.Command{
+		Use:   "finalize-repair",
+		Short: "Experimental: archive rollback fence after explicit repair validation",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !offline || !validated || sequence == 0 {
+				return fmt.Errorf("explicit --offline, --validated and a positive --sequence are required")
+			}
+			path, err := updatecheck.FinalizeManagedRepair(root, key, sequence, version.GetString())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Repair finalized; rejection archived: %s\nMaintenance fence released after operator acknowledgement. No automatic health check performed.\n", path)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().Uint64Var(&sequence, "sequence", 0, "explicit active validated repair sequence")
+	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped")
+	cmd.Flags().BoolVar(&validated, "validated", false, "confirm that repair, configuration and data were independently validated")
 	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
