@@ -28,6 +28,16 @@ type rollbackRecord struct {
 // its immediately preceding retained, signed generation. A durable maintenance
 // fence is written before the pointer switch. No data restoration is performed.
 func RollbackManagedRelease(root, keyPath string, sequence uint64, currentVersion string) (string, error) {
+	return transitionRollback(root, keyPath, sequence, currentVersion, false)
+}
+
+// ResumeManagedRollback finishes an already recorded offline rollback without
+// clearing the maintenance fence or restoring application data.
+func ResumeManagedRollback(root, keyPath string, sequence uint64, currentVersion string) (string, error) {
+	return transitionRollback(root, keyPath, sequence, currentVersion, true)
+}
+
+func transitionRollback(root, keyPath string, sequence uint64, currentVersion string, resume bool) (string, error) {
 	if err := privateStateDir(root); err != nil {
 		return "", err
 	}
@@ -40,13 +50,18 @@ func RollbackManagedRelease(root, keyPath string, sequence uint64, currentVersio
 	if err != nil {
 		return "", err
 	}
-	if err := requireNoRollback(root); err != nil {
-		return "", err
-	}
-	if err := checkGenerationHistory(root, current); err != nil {
-		return "", err
+	if !resume {
+		if err := requireNoRollback(root); err != nil {
+			return "", err
+		}
+		if err := checkGenerationHistory(root, current); err != nil {
+			return "", err
+		}
 	}
 	active := filepath.Join(root, name)
+	if err := privateStateDir(active); err != nil {
+		return "", err
+	}
 	key, err := readBoundedFile(keyPath, maxManifestSize)
 	if err != nil {
 		return "", err
@@ -78,6 +93,9 @@ func RollbackManagedRelease(root, keyPath string, sequence uint64, currentVersio
 	}
 	if state.Release.Sequence != current {
 		return "", fmt.Errorf("current generation and installed state sequence differ")
+	}
+	if resume {
+		return resumeRollbackGeneration(root, name, sequence, state, key)
 	}
 	return rollbackGeneration(root, name, sequence, state, key)
 }
@@ -216,8 +234,59 @@ func rollbackGeneration(root, oldName string, sequence uint64, state InstalledSt
 	return switchGeneration(root, oldName, targetName)
 }
 
-// inspectRollbackRecord authenticates the record against the retained signed
-// manifests. It reports pointer position only, never service or data health.
+// readVerifiedRollbackRecord checks protected local metadata against both
+// retained signed releases. The record itself is not a signed authorization.
+func readVerifiedRollbackRecord(root string, key []byte) (rollbackRecord, error) {
+	path := filepath.Join(root, rollbackRecordName)
+	f, err := openRegular(path)
+	if err != nil {
+		return rollbackRecord{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return rollbackRecord{}, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return rollbackRecord{}, err
+	}
+	if info.Mode().Perm() != 0600 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
+		return rollbackRecord{}, fmt.Errorf("rollback record must be owned by the effective user with mode 0600 and one link")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxManifestSize+1))
+	if err != nil {
+		return rollbackRecord{}, err
+	}
+	if len(data) > maxManifestSize {
+		return rollbackRecord{}, fmt.Errorf("rollback record exceeds size limit")
+	}
+	var record rollbackRecord
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return rollbackRecord{}, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return rollbackRecord{}, fmt.Errorf("unexpected trailing rollback record data")
+	}
+	if record.Schema != 1 || record.To.Sequence == 0 || record.From.Sequence <= record.To.Sequence {
+		return rollbackRecord{}, fmt.Errorf("invalid rollback record")
+	}
+	for _, expected := range []ForkManifest{record.From, record.To} {
+		dir := filepath.Join(root, fmt.Sprintf("release-%d", expected.Sequence))
+		m, err := verifyRetainedGeneration(dir, expected.Sequence, key)
+		if err != nil {
+			return rollbackRecord{}, err
+		}
+		if m != expected {
+			return rollbackRecord{}, fmt.Errorf("rollback record differs from signed release")
+		}
+	}
+	return record, nil
+}
+
+// inspectRollbackRecord reports pointer position only, never service health.
 func inspectRollbackRecord(root string, current uint64, key []byte) (string, error) {
 	found, err := rollbackRecorded(root)
 	if err != nil {
@@ -226,33 +295,9 @@ func inspectRollbackRecord(root string, current uint64, key []byte) (string, err
 	if !found {
 		return "none", nil
 	}
-	data, err := readBoundedFile(filepath.Join(root, rollbackRecordName), maxManifestSize)
+	record, err := readVerifiedRollbackRecord(root, key)
 	if err != nil {
 		return "", err
-	}
-	var record rollbackRecord
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&record); err != nil {
-		return "", err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return "", fmt.Errorf("unexpected trailing rollback record data")
-	}
-	if record.Schema != 1 || record.To.Sequence == 0 || record.From.Sequence <= record.To.Sequence {
-		return "", fmt.Errorf("invalid rollback record")
-	}
-	// The record is local metadata, not itself signed. Verify both releases
-	// independently rather than trusting its claims.
-	for _, expected := range []ForkManifest{record.From, record.To} {
-		dir := filepath.Join(root, fmt.Sprintf("release-%d", expected.Sequence))
-		m, err := verifyRetainedGeneration(dir, expected.Sequence, key)
-		if err != nil {
-			return "", err
-		}
-		if m != expected {
-			return "", fmt.Errorf("rollback record differs from signed release")
-		}
 	}
 	switch current {
 	case record.From.Sequence:
@@ -262,4 +307,43 @@ func inspectRollbackRecord(root string, current uint64, key []byte) (string, err
 	default:
 		return "", fmt.Errorf("current generation conflicts with rollback record")
 	}
+}
+
+// resumeRollbackGeneration requires the installation lock and verified active
+// state. It changes only current and never overwrites the rollback record.
+func resumeRollbackGeneration(root, oldName string, sequence uint64, state InstalledState, key []byte) (string, error) {
+	name, current, err := currentGeneration(root)
+	if err != nil {
+		return "", err
+	}
+	if name != oldName || current != state.Release.Sequence || state.KeySHA256 != keyDigest(key) {
+		return "", fmt.Errorf("installed state changed or trust key mismatch")
+	}
+	record, err := readVerifiedRollbackRecord(root, key)
+	if err != nil {
+		return "", err
+	}
+	if record.To.Sequence != sequence {
+		return "", fmt.Errorf("requested rollback sequence differs from recorded target")
+	}
+	if current == record.To.Sequence {
+		return "", fmt.Errorf("rollback pointer already restored; maintenance remains blocked")
+	}
+	if current != record.From.Sequence || state.Release != record.From {
+		return "", fmt.Errorf("current generation conflicts with rollback record")
+	}
+	generations, err := generationSequences(root)
+	if err != nil {
+		return "", err
+	}
+	if len(generations) < 2 || generations[len(generations)-1] != current || generations[len(generations)-2] != sequence {
+		return "", fmt.Errorf("rollback requires the immediately preceding retained generation and no newer inactive generation")
+	}
+	if err := AssessForkUpdate(record.From, record.To.Version, record.To.Sequence); err != nil {
+		return "", fmt.Errorf("recorded rollback violates release policy: %w", err)
+	}
+	if err := syncDirectory(root); err != nil {
+		return "", err
+	}
+	return switchGeneration(root, oldName, fmt.Sprintf("release-%d", sequence))
 }

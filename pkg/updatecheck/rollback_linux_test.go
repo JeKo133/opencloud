@@ -113,4 +113,50 @@ func TestManagedRollback(t *testing.T) {
 	if _, err := rollbackGeneration(root, "release-2", 1, state, key); err == nil {
 		t.Fatal("repeat rollback accepted")
 	}
+	// Fixture for an interruption after publishing the maintenance fence.
+	if _, err := switchGeneration(root, "release-1", "release-2"); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(root, rollbackRecordName)
+	before, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeRollbackGeneration(root, "release-2", 2, state, key); err == nil {
+		t.Fatal("wrong recovery target accepted")
+	}
+	if err := os.Chmod(recordPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeRollbackGeneration(root, "release-2", 1, state, key); err == nil {
+		t.Fatal("unprotected rollback record accepted")
+	}
+	if err := os.Chmod(recordPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte("binary-X"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeRollbackGeneration(root, "release-2", 1, state, key); err == nil {
+		t.Fatal("corrupt recovery target accepted")
+	}
+	if name, _, err := currentGeneration(root); err != nil || name != "release-2" {
+		t.Fatal("failed recovery changed pointer")
+	}
+	if err := os.WriteFile(old, []byte("binary-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeRollbackGeneration(root, "release-2", 1, state, key); err != nil {
+		t.Fatal(err)
+	}
+	if name, _, err := currentGeneration(root); err != nil || name != "release-1" {
+		t.Fatal("rollback recovery did not restore pointer")
+	}
+	after, err := os.ReadFile(recordPath)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("rollback recovery modified the maintenance fence")
+	}
+	if err := requireNoRollback(root); err == nil {
+		t.Fatal("rollback recovery cleared maintenance fence")
+	}
 }
