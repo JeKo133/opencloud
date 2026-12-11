@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -128,10 +129,25 @@ func currentGeneration(root string) (string, uint64, error) {
 // present. An interrupted publication or manual pointer rollback requires
 // explicit recovery, not another activation. This relies on retained history.
 func checkGenerationHistory(root string, current uint64) error {
-	entries, err := os.ReadDir(root)
+	sequences, err := generationSequences(root)
 	if err != nil {
 		return err
 	}
+	for _, n := range sequences {
+		if n > current {
+			return fmt.Errorf("newer generation %d already exists; inspect installation and recover before activation", n)
+		}
+	}
+	return nil
+}
+
+// generationSequences lists canonical retained directory names only.
+func generationSequences(root string) ([]uint64, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	sequences := make([]uint64, 0)
 	for _, entry := range entries {
 		raw, ok := strings.CutPrefix(entry.Name(), "release-")
 		if !ok {
@@ -139,13 +155,12 @@ func checkGenerationHistory(root string, current uint64) error {
 		}
 		n, err := strconv.ParseUint(raw, 10, 64)
 		if err != nil || n == 0 || entry.Name() != fmt.Sprintf("release-%d", n) || !entry.IsDir() {
-			return fmt.Errorf("invalid managed generation entry: %s", entry.Name())
+			return nil, fmt.Errorf("invalid managed generation entry: %s", entry.Name())
 		}
-		if n > current {
-			return fmt.Errorf("newer generation %d already exists; inspect installation and recover before activation", n)
-		}
+		sequences = append(sequences, n)
 	}
-	return nil
+	slices.Sort(sequences)
+	return sequences, nil
 }
 
 func lockInstallation(root string) (*os.File, error) {

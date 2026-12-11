@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand())
 	return updateCmd
 }
 
@@ -253,5 +253,28 @@ func resumeForkCommand() *cobra.Command {
 	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
+	return cmd
+}
+
+func inspectForkCommand() *cobra.Command {
+	var root, key string
+	cmd := &cobra.Command{
+		Use:   "inspect",
+		Short: "Inspect active managed release and retained generation names without changes",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status, err := updatecheck.InspectManagedInstallation(root, key, version.GetString())
+			if err != nil {
+				return err
+			}
+			encoder := json.NewEncoder(cmd.OutOrStdout())
+			encoder.SetIndent("", "  ")
+			return encoder.Encode(status)
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	_ = cmd.MarkFlagRequired("installation-dir")
+	_ = cmd.MarkFlagRequired("public-key")
 	return cmd
 }
