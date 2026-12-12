@@ -100,8 +100,41 @@ func TestDiscoverLocalCandidate(t *testing.T) {
 	if err != nil || string(got) != "tenth" {
 		t.Fatal("incorrect staged bytes")
 	}
+	reused, err := discoverLocalCandidate(distribution, active, state, key, true)
+	if err != nil || !reused.ReusedStage || reused.Prepared != result.Prepared {
+		t.Fatalf("valid stage not reused: %+v %v", reused, err)
+	}
+	stagedBinary := filepath.Join(result.Prepared, "opencloud")
+	if err := os.WriteFile(stagedBinary, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := discoverLocalCandidate(distribution, active, state, key, true); err == nil {
-		t.Fatal("duplicate preparation accepted")
+		t.Fatal("damaged existing stage accepted")
+	}
+	got, err = os.ReadFile(stagedBinary)
+	if err != nil || string(got) != "damaged" {
+		t.Fatal("invalid stage overwritten")
+	}
+	if err := os.WriteFile(stagedBinary, []byte("tenth"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newest, "opencloud"), []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discoverLocalCandidate(distribution, active, state, key, true); err == nil {
+		t.Fatal("invalid distribution accepted via valid stage")
+	}
+	writeBundle(10, 10, "tenth")
+	manifestPath := filepath.Join(result.Prepared, "manifest.json")
+	original, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, append(original, ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discoverLocalCandidate(distribution, active, state, key, true); err == nil {
+		t.Fatal("modified staged manifest accepted")
 	}
 	state.Release.Sequence = 10
 	if result, err := discoverLocalCandidate(distribution, active, state, key, false); err != nil || result.Candidate != nil {

@@ -6,4 +6,5 @@ type LocalDiscovery struct {
 	Installed ForkManifest  `json:"installed"`
 	Candidate *ForkManifest `json:"candidate,omitempty"`
 	Prepared  string        `json:"prepared,omitempty"`
+	ReusedStage bool        `json:"reused_stage,omitempty"`
 }

@@ -3,6 +3,7 @@
 package updatecheck
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"fmt"
 	"io"
@@ -157,7 +158,7 @@ func discoverLocalCandidate(distribution, active string, state InstalledState, k
 	}
 	defer source.Close()
 	if prepare {
-		result.Prepared, err = prepareCandidate(active, state, key, data, sig, source)
+		result.Prepared, result.ReusedStage, err = prepareDiscoveredCandidate(active, state, key, m, data, sig, source)
 	} else {
 		err = verifyBinary(m, source)
 	}
@@ -166,4 +167,61 @@ func discoverLocalCandidate(distribution, active string, state InstalledState, k
 	}
 	result.Candidate = &m
 	return result, nil
+}
+
+// prepareDiscoveredCandidate is called under the managed installation lock.
+// Repeated preparation may reuse only the exact, still-valid signed stage.
+// The incoming candidate must also verify even when a stage already exists.
+func prepareDiscoveredCandidate(active string, state InstalledState, key []byte, m ForkManifest, data, sig []byte, source io.Reader) (string, bool, error) {
+	target := filepath.Join(active, fmt.Sprintf("staged-%d", m.Sequence))
+	if _, err := os.Lstat(target); os.IsNotExist(err) {
+		path, err := prepareCandidate(active, state, key, data, sig, source)
+		return path, false, err
+	} else if err != nil {
+		return "", false, err
+	}
+	if err := privateStateDir(target); err != nil {
+		return "", false, err
+	}
+	for _, file := range []struct {
+		name string
+		want []byte
+		limit int64
+	}{
+		{"manifest.json", data, maxManifestSize},
+		{"manifest.sig", sig, ed25519.SignatureSize},
+	} {
+		got, err := readBoundedFile(filepath.Join(target, file.name), file.limit)
+		if err != nil {
+			return "", false, err
+		}
+		if !bytes.Equal(got, file.want) {
+			return "", false, fmt.Errorf("existing stage differs from signed candidate: %s", file.name)
+		}
+	}
+	f, err := openRegular(filepath.Join(target, "opencloud"))
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode().Perm() != 0600 {
+		return "", false, fmt.Errorf("existing staged binary must have mode 0600")
+	}
+	if err := verifyBinary(m, f); err != nil {
+		return "", false, fmt.Errorf("existing stage: %w", err)
+	}
+	if err := verifyBinary(m, source); err != nil {
+		return "", false, fmt.Errorf("distribution candidate: %w", err)
+	}
+	if err := syncDirectory(target); err != nil {
+		return "", false, err
+	}
+	if err := syncDirectory(active); err != nil {
+		return "", false, err
+	}
+	return target, true, nil
 }
