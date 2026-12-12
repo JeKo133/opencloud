@@ -41,7 +41,7 @@ func UpdateCommand(_ *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().StringVar(&channel, "channel", version.Edition, "upstream channel to inspect (rolling or stable; no channel switch is performed)")
 	checkCmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
-	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand(), rollbackForkCommand(), resumeRollbackCommand(), repairForkCommand(), finalizeRepairCommand())
+	updateCmd.AddCommand(checkCmd, upstreamDownloadCommand(), verifyForkCommand(), installedStateCommand(), prepareForkCommand(), activateForkCommand(), resumeForkCommand(), inspectForkCommand(), rollbackForkCommand(), resumeRollbackCommand(), repairForkCommand(), finalizeRepairCommand(), discoverLocalCommand())
 	return updateCmd
 }
 
@@ -398,6 +398,33 @@ func finalizeRepairCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&offline, "offline", false, "confirm that all services are stopped")
 	cmd.Flags().BoolVar(&validated, "validated", false, "confirm that repair, configuration and data were independently validated")
 	for _, flag := range []string{"installation-dir", "public-key", "sequence"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
+	return cmd
+}
+
+func discoverLocalCommand() *cobra.Command {
+	var root, distribution, key string
+	var prepare bool
+	cmd := &cobra.Command{
+		Use:   "discover",
+		Short: "Discover the highest newer signed release in a local directory",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result, err := updatecheck.DiscoverLocalRelease(root, distribution, key, version.GetString(), prepare)
+			if err != nil {
+				return err
+			}
+			encoder := json.NewEncoder(cmd.OutOrStdout())
+			encoder.SetIndent("", "  ")
+			return encoder.Encode(result)
+		},
+	}
+	cmd.Flags().StringVar(&root, "installation-dir", "", "protected managed installation root containing current")
+	cmd.Flags().StringVar(&distribution, "release-dir", "", "trusted local directory containing release-N bundles")
+	cmd.Flags().StringVar(&key, "public-key", "", "independently trusted public key")
+	cmd.Flags().BoolVar(&prepare, "prepare", false, "copy verified candidate into protected staging without activation")
+	for _, flag := range []string{"installation-dir", "release-dir", "public-key"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd
