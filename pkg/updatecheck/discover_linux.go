@@ -5,6 +5,7 @@ package updatecheck
 import (
 	"crypto/ed25519"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,7 +91,7 @@ func newestDistributionSequence(dir string, installed uint64) (uint64, error) {
 		return 0, fmt.Errorf("distribution directory changed while opening")
 	}
 	entries, err := f.ReadDir(maxDistributionEntries + 1)
-	if err != nil {
+	if err != nil && err != io.EOF {
 		return 0, err
 	}
 	if len(entries) > maxDistributionEntries {
